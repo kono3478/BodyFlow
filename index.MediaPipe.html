@@ -1,0 +1,1717 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Webカメラ 上半身モーションキャプチャ & 指ハジキゲーム</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- MediaPipe Libraries via CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
+
+    <!-- Three.js for 3D Avatar -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <style>
+        /* スムーズなトランジション用 */
+        .transition-all {
+            transition: all 0.3s ease;
+        }
+        /* スピナーアニメーション */
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        .animate-spin-custom {
+            animation: spin 1s linear infinite;
+        }
+        /* コンボテキストの躍動効果 */
+        .scale-up-pulse {
+            animation: pulse-scale 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+        @keyframes pulse-scale {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.3); }
+            100% { transform: scale(1); }
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex flex-col font-sans overflow-x-hidden">
+
+    <!-- ヘッダー -->
+    <header class="bg-slate-800 border-b border-slate-700 py-4 px-6 flex justify-between items-center shadow-md">
+        <div class="flex items-center space-x-3">
+            <div class="bg-indigo-600 p-2 rounded-lg text-white">
+                <i class="fa-solid fa-person-walking-luminously text-xl"></i>
+            </div>
+            <div>
+                <h1 class="text-xl font-bold tracking-wider text-white">BodyFlow AI Play</h1>
+                <p class="text-xs text-slate-400">Webカメラ・上半身リアルタイムキャプチャ & フィジカルゲーム</p>
+            </div>
+        </div>
+        <div class="flex items-center space-x-4">
+            <span id="fps-counter" class="bg-slate-900 border border-slate-700 text-emerald-400 font-mono text-xs px-3 py-1 rounded-full flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                FPS: --
+            </span>
+            <button id="help-btn" class="text-slate-400 hover:text-white transition-colors">
+                <i class="fa-regular fa-circle-question text-xl"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="flex-1 p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 max-w-7xl mx-auto w-full">
+        
+        <!-- 左側：メインビューポート (2D / 3D / GAME 表示エリア) -->
+        <div class="lg:col-span-8 flex flex-col gap-4">
+            <div class="bg-slate-800 rounded-2xl border border-slate-700 overflow-hidden shadow-xl flex flex-col relative min-h-[480px] lg:min-h-[580px] flex-1">
+                
+                <!-- タブ切り替え（2D骨格重畳 vs 3Dアバター vs 指ハジキゲーム） -->
+                <div class="bg-slate-850 p-2 flex border-b border-slate-700 justify-between items-center z-10">
+                    <div class="flex space-x-1 bg-slate-900 p-1 rounded-lg">
+                        <button id="tab-2d" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all bg-indigo-600 text-white shadow">
+                            <i class="fa-solid fa-video mr-1.5"></i>2D カメラ
+                        </button>
+                        <button id="tab-3d" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white">
+                            <i class="fa-solid fa-cube mr-1.5"></i>3D アバター
+                        </button>
+                        <button id="tab-game" class="px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white flex items-center gap-1">
+                            <i class="fa-solid fa-gamepad text-pink-500"></i>指ハジキゲーム
+                        </button>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-xs text-slate-400 hidden sm:inline">解像度:</span>
+                        <select id="resolution-select" class="bg-slate-900 border border-slate-700 text-xs rounded px-2 py-1 text-slate-200 outline-none">
+                            <option value="640x480">640 x 480 (推奨)</option>
+                            <option value="1280x720">1280 x 720 (高負荷)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- ビューポート本体 -->
+                <div class="relative flex-1 bg-slate-950 flex items-center justify-center overflow-hidden">
+                    
+                    <!-- 1. 2D表示エリア (ゲーム画面も兼ねる) -->
+                    <div id="viewport-2d" class="relative w-full h-full flex items-center justify-center">
+                        <video id="webcamera" class="hidden" playsinline></video>
+                        <canvas id="output-canvas-2d" class="max-w-full max-h-full object-contain transform scale-x-[-1]"></canvas>
+
+                        <!-- ゲームオーバーレイ (初期は非表示) -->
+                        <div id="game-overlay" class="absolute inset-0 z-10 flex flex-col justify-between p-4 pointer-events-none hidden select-none">
+                            <!-- 上部ヘッダー部: スコア・コンボ・タイマー -->
+                            <div class="flex justify-between items-start w-full">
+                                <!-- スコア -->
+                                <div class="bg-slate-900/80 backdrop-blur border border-slate-700 px-4 py-2 rounded-xl flex flex-col pointer-events-auto shadow-md">
+                                    <span class="text-[9px] text-slate-400 font-bold uppercase tracking-wider">SCORE</span>
+                                    <span id="game-score-val" class="text-2xl font-black text-indigo-400 font-mono leading-none mt-1">0</span>
+                                </div>
+                                
+                                <!-- コンボインジケータ -->
+                                <div id="game-combo-container" class="bg-slate-900/80 backdrop-blur border border-slate-700 px-4 py-2 rounded-xl flex flex-col items-center pointer-events-auto opacity-0 transition-all duration-200 shadow-md transform scale-90">
+                                    <span class="text-[9px] text-slate-400 font-bold uppercase tracking-wider">COMBO</span>
+                                    <span id="game-combo-val" class="text-2xl font-black text-pink-500 font-mono leading-none mt-1">0x</span>
+                                </div>
+
+                                <!-- タイム表示 -->
+                                <div class="bg-slate-900/80 backdrop-blur border border-slate-700 px-4 py-2 rounded-xl flex flex-col items-center pointer-events-auto min-w-[110px] shadow-md">
+                                    <span class="text-[9px] text-slate-400 font-bold uppercase tracking-wider">TIME LEFT</span>
+                                    <span id="game-time-val" class="text-2xl font-black text-rose-500 font-mono leading-none mt-1">60.0s</span>
+                                    <div class="w-full bg-slate-800 h-1 rounded-full mt-2 overflow-hidden">
+                                        <div id="game-time-bar" class="bg-rose-500 h-full w-full transition-all duration-100"></div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- 中央部：スタート/リザルトオーバーレイ -->
+                            <div id="game-screen-center" class="flex-1 flex flex-col items-center justify-center pointer-events-auto z-20">
+                                <!-- ゲーム開始前画面 -->
+                                <div id="game-start-screen" class="bg-slate-900/95 backdrop-blur-md border border-slate-700 p-6 rounded-2xl max-w-sm text-center shadow-2xl flex flex-col gap-4 animate-fade-in">
+                                    <div class="text-pink-500 text-4xl animate-bounce">
+                                        <i class="fa-solid fa-gamepad"></i>
+                                    </div>
+                                    <div>
+                                        <h3 class="text-xl font-bold text-white tracking-wider">指ハジキキャッチ！</h3>
+                                        <p class="text-xs text-slate-400 mt-1">カメラをONにして、降るアイテムを指先で弾け！</p>
+                                    </div>
+                                    
+                                    <div class="bg-slate-800/80 p-3 rounded-xl border border-slate-700 text-left text-[11px] space-y-1 text-slate-300">
+                                        <div class="font-bold text-indigo-400 mb-1 flex items-center gap-1">
+                                            <i class="fa-solid fa-circle-info"></i>アイテムの特徴とスコア (速度1.5倍！)
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5 border-b border-slate-700/50">
+                                            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-emerald-500"></span>10点 円型:</span>
+                                            <span class="text-slate-400">速度: 少し速い</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5 border-b border-slate-700/50">
+                                            <span class="flex items-center gap-1.5"><span class="w-3 h-3 bg-blue-500" style="clip-path: polygon(50% 0%, 0% 100%, 100% 100%);"></span>20点 三角型:</span>
+                                            <span class="text-slate-400">速度: 高速</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5 border-b border-slate-700/50">
+                                            <span class="flex items-center gap-1.5"><span class="w-3.5 h-3 bg-amber-500" style="clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);"></span>50点 ダイヤ:</span>
+                                            <span class="text-slate-400">挙動: ユラユラ急降下</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5">
+                                            <span class="flex items-center gap-1.5"><i class="fa-solid fa-star text-pink-500 text-xs"></i>100点 星型:</span>
+                                            <span class="text-slate-400">速度: 超マッハ！</span>
+                                        </div>
+                                    </div>
+
+                                    <div class="text-xs text-slate-300 font-semibold bg-slate-950 p-2.5 rounded-lg border border-slate-800 flex justify-between items-center">
+                                        <span>🏆 セッション最高記録:</span>
+                                        <span id="game-highscore-val" class="text-amber-400 font-black font-mono text-base">0</span>
+                                    </div>
+
+                                    <button id="game-start-btn" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2.5 px-6 rounded-xl transition-all shadow-lg hover:shadow-indigo-500/30 transform hover:-translate-y-0.5 active:translate-y-0 text-sm">
+                                        <i class="fa-solid fa-play mr-1.5"></i>ゲーム開始
+                                    </button>
+                                </div>
+
+                                <!-- ゲーム終了後画面 (初期は非表示) -->
+                                <div id="game-over-screen" class="bg-slate-900/95 backdrop-blur-md border border-slate-700 p-6 rounded-2xl max-w-sm text-center shadow-2xl flex flex-col gap-4 hidden">
+                                    <div class="text-amber-500 text-4xl">
+                                        <i class="fa-solid fa-trophy"></i>
+                                    </div>
+                                    <div>
+                                        <h3 class="text-xl font-bold text-white">タイムアップ！</h3>
+                                        <p class="text-xs text-slate-400 mt-1">最終リザルト</p>
+                                    </div>
+                                    
+                                    <div class="text-4xl font-black text-indigo-400 font-mono my-1" id="game-result-score">0</div>
+                                    
+                                    <div id="game-new-record-badge" class="bg-amber-500/20 border border-amber-500 text-amber-400 text-xs font-bold py-1 px-4 rounded-full animate-bounce hidden mx-auto">
+                                        🎉 ハイスコア更新！ 🎉
+                                    </div>
+
+                                    <div class="bg-slate-800/80 p-3 rounded-xl border border-slate-700 text-left text-xs space-y-1 text-slate-300">
+                                        <div class="font-bold text-slate-400 mb-1 flex justify-between">
+                                            <span>獲得内訳：</span>
+                                            <span>数量 (合計得点)</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5 border-b border-slate-700/50">
+                                            <span>🟢 円 (10点):</span>
+                                            <span id="game-breakdown-10" class="font-mono text-emerald-400">0コ (0)</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5 border-b border-slate-700/50">
+                                            <span>🔵 三角 (20点):</span>
+                                            <span id="game-breakdown-20" class="font-mono text-blue-400">0コ (0)</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5 border-b border-slate-700/50">
+                                            <span>🟡 ダイヤ (50点):</span>
+                                            <span id="game-breakdown-50" class="font-mono text-amber-400">0コ (0)</span>
+                                        </div>
+                                        <div class="flex justify-between items-center py-0.5">
+                                            <span>💗 星 (100点):</span>
+                                            <span id="game-breakdown-100" class="font-mono text-pink-400">0コ (0)</span>
+                                        </div>
+                                    </div>
+
+                                    <button id="game-restart-btn" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2.5 px-6 rounded-xl transition-all shadow-lg hover:shadow-indigo-500/30 transform hover:-translate-y-0.5 text-sm">
+                                        <i class="fa-solid fa-rotate-left mr-1.5"></i>もう一度挑戦する
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- 下部遊び方リマインダー -->
+                            <div class="text-center w-full bg-slate-900/70 backdrop-blur-sm border border-slate-800 py-1.5 rounded-lg text-[10px] text-slate-400 pointer-events-auto leading-normal">
+                                <span class="text-indigo-400 font-bold"><i class="fa-solid fa-hand-pointer mr-1"></i>遊び方:</span> カメラに映った「両手の指先（人差し指など）」で、降ってくるアイテムをシュッと横に弾き飛ばしてください！
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2. 3D表示エリア (初期非表示) -->
+                    <div id="viewport-3d" class="absolute inset-0 hidden w-full h-full"></div>
+
+                    <!-- ローディング表示 -->
+                    <div id="loading-overlay" class="absolute inset-0 bg-slate-900/90 z-20 flex flex-col items-center justify-center p-6 text-center">
+                        <div class="text-indigo-500 mb-4">
+                            <svg class="animate-spin-custom h-12 w-12" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                        </div>
+                        <h3 class="text-lg font-bold text-white mb-2">MediaPipe Holistic AIモデルを構築中...</h3>
+                        <p class="text-sm text-slate-400 max-w-md">
+                            最初のロードには10秒ほどかかる場合があります。ローカル処理のため安全に動作します。
+                        </p>
+                    </div>
+
+                    <!-- エラー・カメラ不許可時のオーバーレイ -->
+                    <div id="error-overlay" class="absolute inset-0 bg-slate-900/95 z-30 hidden flex-col items-center justify-center p-6 text-center">
+                        <div class="text-rose-500 text-5xl mb-4">
+                            <i class="fa-solid fa-circle-exclamation"></i>
+                        </div>
+                        <h3 class="text-lg font-bold text-white mb-2">カメラが起動できないか、アクセスが拒否されました</h3>
+                        <p id="error-message" class="text-sm text-slate-400 max-w-md mb-6">
+                            ブラウザのカメラ使用許可を確認し、ページを再読み込みしてください。
+                        </p>
+                        <button onclick="location.reload();" class="bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-2 rounded-lg font-semibold transition-colors">
+                            再試行する
+                        </button>
+                    </div>
+                </div>
+
+                <!-- コントロールバー（停止・反転・キャプチャ開始など） -->
+                <div class="bg-slate-800 p-4 border-t border-slate-700 flex flex-wrap gap-4 items-center justify-between">
+                    <div class="flex items-center space-x-2">
+                        <button id="toggle-camera-btn" class="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition-all shadow-md">
+                            <i class="fa-solid fa-video-slash"></i>
+                            <span>カメラ停止</span>
+                        </button>
+                        <button id="mirror-btn" class="bg-slate-700 hover:bg-slate-650 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition-all">
+                            <i class="fa-solid fa-arrows-left-right"></i>
+                            <span>左右反転: ON</span>
+                        </button>
+                    </div>
+
+                    <div class="flex items-center space-x-3 text-xs text-slate-400">
+                        <span class="flex items-center gap-1.5"><i class="fa-solid fa-hand text-indigo-400"></i>両手検知</span>
+                        <span class="flex items-center gap-1.5"><i class="fa-solid fa-face-smile text-emerald-400"></i>表情</span>
+                        <span class="flex items-center gap-1.5"><i class="fa-solid fa-person text-amber-400"></i>ポーズ</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右側：設定パネル & キャプチャステータス -->
+        <div class="lg:col-span-4 flex flex-col gap-6">
+            
+            <!-- 骨格キャプチャステータス -->
+            <div class="bg-slate-800 rounded-2xl border border-slate-700 p-5 shadow-xl">
+                <h2 class="text-md font-bold mb-4 flex items-center text-white">
+                    <i class="fa-solid fa-chart-line mr-2 text-indigo-400"></i>
+                    リアルタイムトラッキング
+                </h2>
+
+                <div class="space-y-4">
+                    <!-- 顔トラッキング -->
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-slate-400">顔メッシュ (468点)</span>
+                            <span id="status-face" class="text-slate-500">未検出</span>
+                        </div>
+                        <div class="w-full bg-slate-700 h-1.5 rounded-full overflow-hidden">
+                            <div id="bar-face" class="bg-emerald-500 h-full w-0 transition-all duration-150"></div>
+                        </div>
+                    </div>
+
+                    <!-- 上半身ポーズ -->
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-slate-400">上半身ポーズ (体幹・腕)</span>
+                            <span id="status-pose" class="text-slate-500">未検出</span>
+                        </div>
+                        <div class="w-full bg-slate-700 h-1.5 rounded-full overflow-hidden">
+                            <div id="bar-pose" class="bg-amber-500 h-full w-0 transition-all duration-150"></div>
+                        </div>
+                    </div>
+
+                    <!-- 左手トラッキング -->
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-slate-400">左手指 (21点)</span>
+                            <span id="status-left-hand" class="text-slate-500">未検出</span>
+                        </div>
+                        <div class="w-full bg-slate-700 h-1.5 rounded-full overflow-hidden">
+                            <div id="bar-left-hand" class="bg-indigo-500 h-full w-0 transition-all duration-150"></div>
+                        </div>
+                    </div>
+
+                    <!-- 右手トラッキング -->
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-slate-400">右手指 (21点)</span>
+                            <span id="status-right-hand" class="text-slate-500">未検出</span>
+                        </div>
+                        <div class="w-full bg-slate-700 h-1.5 rounded-full overflow-hidden">
+                            <div id="bar-right-hand" class="bg-purple-500 h-full w-0 transition-all duration-150"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 姿勢判定アドバイス -->
+                <div class="mt-6 p-3 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-300">
+                    <div class="font-semibold text-indigo-400 mb-1"><i class="fa-solid fa-lightbulb mr-1"></i>綺麗にキャプチャするコツ:</div>
+                    <ul class="list-disc pl-4 space-y-1 text-slate-400">
+                        <li>カメラから約1〜1.5m離れて着席してください。</li>
+                        <li>背景がシンプルで、顔と手元が明るい場所が最適です。</li>
+                        <li>肘から上がカメラ画角に入るように調整してください。</li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- カスタマイズ/可視化オプション -->
+            <div class="bg-slate-800 rounded-2xl border border-slate-700 p-5 shadow-xl flex-1">
+                <h2 class="text-md font-bold mb-4 flex items-center text-white">
+                    <i class="fa-solid fa-sliders mr-2 text-indigo-400"></i>
+                    表示設定オプション
+                </h2>
+
+                <div class="space-y-4">
+                    <!-- 描画オプション -->
+                    <div class="space-y-2">
+                        <label class="block text-xs font-semibold text-slate-400">描画コンポーネント</label>
+                        <div class="grid grid-cols-2 gap-2">
+                            <label class="flex items-center space-x-2 bg-slate-900 p-2.5 rounded-lg border border-slate-700 cursor-pointer hover:border-slate-600 transition-colors">
+                                <input type="checkbox" id="draw-face" checked class="rounded border-slate-700 bg-slate-800 text-indigo-600 focus:ring-indigo-500">
+                                <span class="text-xs">顔メッシュ</span>
+                            </label>
+                            <label class="flex items-center space-x-2 bg-slate-900 p-2.5 rounded-lg border border-slate-700 cursor-pointer hover:border-slate-600 transition-colors">
+                                <input type="checkbox" id="draw-hands" checked class="rounded border-slate-700 bg-slate-800 text-indigo-600 focus:ring-indigo-500">
+                                <span class="text-xs">両手指</span>
+                            </label>
+                            <label class="flex items-center space-x-2 bg-slate-900 p-2.5 rounded-lg border border-slate-700 cursor-pointer hover:border-slate-600 transition-colors">
+                                <input type="checkbox" id="draw-pose" checked class="rounded border-slate-700 bg-slate-800 text-indigo-600 focus:ring-indigo-500">
+                                <span class="text-xs">上半身骨格</span>
+                            </label>
+                            <label class="flex items-center space-x-2 bg-slate-900 p-2.5 rounded-lg border border-slate-700 cursor-pointer hover:border-slate-600 transition-colors">
+                                <input type="checkbox" id="show-raw-video" checked class="rounded border-slate-700 bg-slate-800 text-indigo-600 focus:ring-indigo-500">
+                                <span class="text-xs">背景映像表示</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- 線と点のカラー -->
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1.5">骨格カラーテーマ</label>
+                        <select id="color-theme" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-sm text-slate-200 focus:ring-2 focus:ring-indigo-500">
+                            <option value="neon">ネオン（近未来・サイバー）</option>
+                            <option value="classic">クラシック（緑 & 赤）</option>
+                            <option value="mono">モノクローム</option>
+                        </select>
+                    </div>
+
+                    <!-- 線幅調整 -->
+                    <div>
+                        <div class="flex justify-between text-xs font-semibold text-slate-400 mb-1">
+                            <span>骨格線の太さ</span>
+                            <span id="line-width-val">2px</span>
+                        </div>
+                        <input type="range" id="line-width" min="1" max="6" value="2" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500">
+                    </div>
+
+                    <!-- 3Dモデル色調整 -->
+                    <div id="3d-only-controls" class="hidden border-t border-slate-700 pt-4 mt-2">
+                        <label class="block text-xs font-semibold text-slate-400 mb-1.5">3Dアバターマテリアル</label>
+                        <select id="avatar-material" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-sm text-slate-200">
+                            <option value="wireframe">ワイヤーフレーム</option>
+                            <option value="normal">法線シェーダー</option>
+                            <option value="glass">半透明ゴースト</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- ヘルプダイアログ (モーダル) -->
+    <div id="help-modal" class="fixed inset-0 bg-black/70 z-50 flex items-center justify-center hidden p-4">
+        <div class="bg-slate-800 border border-slate-700 rounded-2xl p-6 max-w-lg w-full shadow-2xl relative">
+            <button id="close-help-btn" class="absolute top-4 right-4 text-slate-400 hover:text-white text-lg">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+            <h3 class="text-xl font-bold mb-4 flex items-center text-indigo-400">
+                <i class="fa-solid fa-circle-info mr-2"></i>BodyFlow AI について
+            </h3>
+            <div class="space-y-3 text-sm text-slate-300 leading-relaxed">
+                <p>
+                    <strong>BodyFlow AI Play</strong> は、Webカメラの映像から上半身の動き・手先の動き・表情をブラウザ上で100%ローカルにトラッキングし、描画やゲームをおこなうモーションキャプチャツールです。
+                </p>
+                <div class="bg-slate-900 p-3 rounded-lg border border-slate-700 text-xs text-slate-400">
+                    <span class="font-bold text-white block mb-1">🎮 指ハジキゲームのコツ:</span>
+                    <ul class="list-disc pl-4 space-y-1">
+                        <li>人差し指などの指先をしっかりとカメラのフレームに入れて、アイテムをなぞるように素早く動かすことで、強力にハジキ飛ばすことができます。</li>
+                        <li>コンボがつながると獲得スコアが最大2.0倍まで増加します！</li>
+                    </ul>
+                </div>
+            </div>
+            <div class="mt-6 flex justify-end">
+                <button id="close-help-confirm" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2 rounded-lg font-semibold transition-colors">
+                    閉じる
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- フッター -->
+    <footer class="bg-slate-950 py-4 px-6 border-t border-slate-800 text-center text-xs text-slate-500">
+        <p>© 2026 BodyFlow AI Play. Serverless Local Execution with MediaPipe & WebAudio.</p>
+    </footer>
+
+    <!-- アプリケーション・スクリプト -->
+    <script>
+        // --- 落下アイテムクラス (10点, 20点, 50点, 100点) ---
+        class Item {
+            constructor(canvasWidth, canvasHeight) {
+                this.x = Math.random() * (canvasWidth - 120) + 60;
+                this.y = -60;
+                this.vx = 0;
+                this.vy = 0;
+                this.baseSpeed = 1.5;
+                this.score = 10;
+                this.type = 'circle'; // circle, triangle, diamond, star
+                this.color = '#10b981';
+                this.radius = 24;
+                this.isKicked = false; // 弾かれた状態フラグ
+                this.kickTimer = 0;
+                this.rotation = Math.random() * Math.PI;
+                this.rotSpeed = (Math.random() - 0.5) * 0.1;
+
+                // ランダムにアイテム特性を決定
+                const rand = Math.random() * 100;
+                if (rand < 50) {
+                    // 10点アイテム: 円形 (通常速度 1.5 ~ 3.0 -> 1.5倍補正: 2.25 ~ 4.5)
+                    this.type = 'circle';
+                    this.score = 10;
+                    this.color = '#10b981'; // Emerald
+                    this.radius = 26;
+                    this.baseSpeed = (Math.random() * 1.5 + 1.5) * 1.5;
+                } else if (rand < 80) {
+                    // 20点アイテム: 三角形 (通常速度 2.5 ~ 4.5 -> 1.5倍補正: 3.75 ~ 6.75)
+                    this.type = 'triangle';
+                    this.score = 20;
+                    this.color = '#3b82f6'; // Blue
+                    this.radius = 23;
+                    this.baseSpeed = (Math.random() * 2.0 + 2.5) * 1.5;
+                } else if (rand < 95) {
+                    // 50点アイテム: ダイヤモンド (通常速度 2.0 ~ 3.5 -> 1.5倍補正: 3.0 ~ 5.25)
+                    this.type = 'diamond';
+                    this.score = 50;
+                    this.color = '#f59e0b'; // Amber
+                    this.radius = 19;
+                    this.baseSpeed = (Math.random() * 1.5 + 2.0) * 1.5;
+                    this.wiggleFactor = Math.random() * Math.PI * 2;
+                } else {
+                    // 100点アイテム: 星型 (通常速度 5.0 ~ 8.5 -> 1.5倍補正: 7.5 ~ 12.75)
+                    this.type = 'star';
+                    this.score = 100;
+                    this.color = '#ec4899'; // Pink
+                    this.radius = 16;
+                    this.baseSpeed = (Math.random() * 3.5 + 5.0) * 1.5;
+                }
+                this.vy = this.baseSpeed;
+            }
+
+            update(canvasWidth, canvasHeight) {
+                if (!this.isKicked) {
+                    // 通常落下処理
+                    if (this.type === 'diamond') {
+                        this.wiggleFactor += 0.09; // ユラユラ速度も少し早めて不規則に
+                        this.vx = Math.sin(this.wiggleFactor) * 3.5;
+                    }
+                    this.x += this.vx;
+                    this.y += this.vy;
+                } else {
+                    // 弾かれたあとの放物線物理演算 (重力を受ける)
+                    this.x += this.vx;
+                    this.y += this.vy;
+                    this.vy += 0.35; // 擬似重力
+                    this.kickTimer++;
+                    this.rotation += this.rotSpeed * 2.5;
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.shadowBlur = this.isKicked ? 15 : 8;
+                ctx.shadowColor = this.color;
+                ctx.fillStyle = this.color;
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2.5;
+
+                // 弾かれている時は透明度を減少させる
+                if (this.isKicked) {
+                    ctx.globalAlpha = Math.max(0, 1 - this.kickTimer / 30);
+                    ctx.translate(this.x, this.y);
+                    ctx.rotate(this.rotation);
+                } else {
+                    ctx.translate(this.x, this.y);
+                }
+
+                ctx.beginPath();
+                if (this.type === 'circle') {
+                    // 10点: 円型
+                    ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                } else if (this.type === 'triangle') {
+                    // 20点: 正三角形
+                    ctx.moveTo(0, -this.radius);
+                    ctx.lineTo(this.radius * 0.9, this.radius * 0.55);
+                    ctx.lineTo(-this.radius * 0.9, this.radius * 0.55);
+                    ctx.closePath();
+                } else if (this.type === 'diamond') {
+                    // 50点: ダイヤ
+                    ctx.moveTo(0, -this.radius * 1.2);
+                    ctx.lineTo(this.radius * 0.95, 0);
+                    ctx.lineTo(0, this.radius * 1.2);
+                    ctx.lineTo(-this.radius * 0.95, 0);
+                    ctx.closePath();
+                } else if (this.type === 'star') {
+                    // 100点: 星型 (5角形)
+                    const spikes = 5;
+                    const outerRad = this.radius * 1.35;
+                    const innerRad = this.radius * 0.6;
+                    let rot = Math.PI / 2 * 3;
+                    let step = Math.PI / spikes;
+
+                    ctx.moveTo(0, -outerRad);
+                    for (let i = 0; i < spikes; i++) {
+                        ctx.lineTo(Math.cos(rot) * outerRad, Math.sin(rot) * outerRad);
+                        rot += step;
+                        ctx.lineTo(Math.cos(rot) * innerRad, Math.sin(rot) * innerRad);
+                        rot += step;
+                    }
+                    ctx.closePath();
+                }
+                ctx.fill();
+                ctx.stroke();
+
+                // スコアラベル描画 (弾かれていない時のみ)
+                if (!this.isKicked) {
+                    ctx.fillStyle = '#0f172a';
+                    ctx.font = 'bold 11px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(this.score, 0, 1);
+                }
+
+                ctx.restore();
+            }
+        }
+
+        // --- 弾けたときの火花パーティクルクラス ---
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.radius = Math.random() * 4 + 2;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 7 + 4;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.alpha = 1;
+                this.decay = Math.random() * 0.035 + 0.015;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.08; // パーティクルに軽い重力
+                this.alpha -= this.decay;
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.globalAlpha = Math.max(0, this.alpha);
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // --- Web Audio API によるシンセ効果音再生システム ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        function playSyntheticSound(soundType) {
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            const now = audioCtx.currentTime;
+
+            if (soundType === 10) {
+                // 10点：ピコッ！
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(523.25, now); // C5
+                osc.frequency.exponentialRampToValueAtTime(1046.50, now + 0.08);
+                gain.gain.setValueAtTime(0.08, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+                osc.start(now);
+                osc.stop(now + 0.12);
+            } else if (soundType === 20) {
+                // 20点：ポコッ！
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(659.25, now); // E5
+                osc.frequency.exponentialRampToValueAtTime(1318.51, now + 0.1);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+                osc.start(now);
+                osc.stop(now + 0.15);
+            } else if (soundType === 50) {
+                // 50点：ティロン！(和音アルペジオ)
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(783.99, now); // G5
+                osc.frequency.setValueAtTime(987.77, now + 0.04); // B5
+                osc.frequency.exponentialRampToValueAtTime(1567.98, now + 0.18); // G6
+                gain.gain.setValueAtTime(0.12, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+                osc.start(now);
+                osc.stop(now + 0.22);
+            } else if (soundType === 100) {
+                // 100点：ファンファーレ
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(523.25, now); // C5
+                osc.frequency.setValueAtTime(659.25, now + 0.05); // E5
+                osc.frequency.setValueAtTime(783.99, now + 0.1); // G5
+                osc.frequency.setValueAtTime(1046.50, now + 0.15); // C6
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+                osc.start(now);
+                osc.stop(now + 0.35);
+            } else if (soundType === 'start') {
+                // スタートファンファーレ
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(329.63, now); // E4
+                osc.frequency.setValueAtTime(392.00, now + 0.1); // G4
+                osc.frequency.exponentialRampToValueAtTime(1046.50, now + 0.35); // C6
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+                osc.start(now);
+                osc.stop(now + 0.45);
+            } else if (soundType === 'gameover') {
+                // ゲームオーバー
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(392.00, now); // G4
+                osc.frequency.linearRampToValueAtTime(130.81, now + 0.7); // C3
+                gain.gain.setValueAtTime(0.18, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+                osc.start(now);
+                osc.stop(now + 0.7);
+            } else if (soundType === 'miss') {
+                // スルー失敗音
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(180, now);
+                osc.frequency.linearRampToValueAtTime(90, now + 0.2);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+                osc.start(now);
+                osc.stop(now + 0.2);
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            
+            // --- DOM要素の参照 ---
+            const videoElement = document.getElementById('webcamera');
+            const canvasElement = document.getElementById('output-canvas-2d');
+            const canvasCtx = canvasElement.getContext('2d');
+            
+            const tab2D = document.getElementById('tab-2d');
+            const tab3D = document.getElementById('tab-3d');
+            const tabGame = document.getElementById('tab-game');
+            const viewport2D = document.getElementById('viewport-2d');
+            const viewport3D = document.getElementById('viewport-3d');
+            
+            const loadingOverlay = document.getElementById('loading-overlay');
+            const errorOverlay = document.getElementById('error-overlay');
+            const errorMessage = document.getElementById('error-message');
+            
+            const toggleCameraBtn = document.getElementById('toggle-camera-btn');
+            const mirrorBtn = document.getElementById('mirror-btn');
+            const resolutionSelect = document.getElementById('resolution-select');
+            
+            // ステータスUI
+            const fpsCounter = document.getElementById('fps-counter');
+            const statusFace = document.getElementById('status-face');
+            const statusPose = document.getElementById('status-pose');
+            const statusLeftHand = document.getElementById('status-left-hand');
+            const statusRightHand = document.getElementById('status-right-hand');
+            
+            const barFace = document.getElementById('bar-face');
+            const barPose = document.getElementById('bar-pose');
+            const barLeftHand = document.getElementById('bar-left-hand');
+            const barRightHand = document.getElementById('bar-right-hand');
+
+            // 各種設定
+            const drawFaceCheck = document.getElementById('draw-face');
+            const drawHandsCheck = document.getElementById('draw-hands');
+            const drawPoseCheck = document.getElementById('draw-pose');
+            const showRawVideoCheck = document.getElementById('show-raw-video');
+            const colorThemeSelect = document.getElementById('color-theme');
+            const lineWidthRange = document.getElementById('line-width');
+            const lineWidthVal = document.getElementById('line-width-val');
+            const controls3D = document.getElementById('3d-only-controls');
+            const avatarMaterialSelect = document.getElementById('avatar-material');
+
+            // ヘルプモーダル
+            const helpBtn = document.getElementById('help-btn');
+            const helpModal = document.getElementById('help-modal');
+            const closeHelpBtn = document.getElementById('close-help-btn');
+            const closeHelpConfirm = document.getElementById('close-help-confirm');
+
+            // --- ゲームステート変数 ---
+            let activeTab = '2d'; // '2d', '3d', 'game'
+            let cameraInstance = null;
+            let holisticInstance = null;
+            let isCameraActive = true;
+            let isMirrored = true;
+            let captureWidth = 640;
+            let captureHeight = 480;
+            let lastFrameTime = performance.now();
+            let frameCount = 0;
+            let fps = 0;
+
+            // 3D関連オブジェクト
+            let scene, camera3D, renderer, avatarGroup;
+            let joints3D = {};
+
+            // --- ゲームパラメータ ---
+            let gameState = 'title';
+            let gameScore = 0;
+            let gameHighScore = 0;
+            let gameTimeLeft = 60.0;
+            let gameItems = [];
+            let gameParticles = [];
+            let gameTimerId = null;
+            let lastGameLoopTime = performance.now();
+            let lastMediaPipeResults = null;
+
+            // 指先トラッキング配列
+            let trackerFingers = [];
+
+            // スコアカウンター・コンボ
+            let comboCount = 0;
+            let comboTimer = 0;
+            let scoreBreakdown = { 10: 0, 20: 0, 50: 0, 100: 0 };
+
+            // カラーパレット定義
+            const COLOR_THEMES = {
+                neon: {
+                    face: '#10b981', // Emerald
+                    pose: '#f59e0b', // Amber
+                    leftHand: '#3b82f6', // Blue
+                    rightHand: '#a855f7', // Purple
+                    connection: '#6366f1' // Indigo
+                },
+                classic: {
+                    face: '#ef4444', // Red
+                    pose: '#10b981', // Green
+                    leftHand: '#f59e0b', // Orange
+                    rightHand: '#3b82f6', // Light Blue
+                    connection: '#ffffff'
+                },
+                mono: {
+                    face: '#e2e8f0', // Slate 200
+                    pose: '#cbd5e1', // Slate 300
+                    leftHand: '#94a3b8', // Slate 400
+                    rightHand: '#64748b', // Slate 500
+                    connection: '#cbd5e1'
+                }
+            };
+
+            // --- 1. UIの初期セットアップ & イベント登録 ---
+
+            // タブの切り替え
+            tab2D.addEventListener('click', () => switchTab('2d'));
+            tab3D.addEventListener('click', () => switchTab('3d'));
+            tabGame.addEventListener('click', () => switchTab('game'));
+
+            function switchTab(tab) {
+                activeTab = tab;
+                const gameOverlay = document.getElementById('game-overlay');
+                
+                if (tab === 'game') {
+                    tabGame.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all bg-indigo-600 text-white shadow";
+                    tab2D.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white";
+                    tab3D.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white";
+                    
+                    viewport2D.classList.remove('hidden');
+                    viewport3D.classList.add('hidden');
+                    controls3D.classList.add('hidden');
+                    gameOverlay.classList.remove('hidden');
+
+                    document.getElementById('game-highscore-val').textContent = gameHighScore;
+                    trackerFingers = [];
+                } else {
+                    gameOverlay.classList.add('hidden');
+                    if (gameState === 'playing') {
+                        stopGame();
+                    }
+                    
+                    if (tab === '2d') {
+                        tab2D.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all bg-indigo-600 text-white shadow";
+                        tab3D.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white";
+                        tabGame.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white";
+                        
+                        viewport2D.classList.remove('hidden');
+                        viewport3D.classList.add('hidden');
+                        controls3D.classList.add('hidden');
+                    } else {
+                        tab3D.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all bg-indigo-600 text-white shadow";
+                        tab2D.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white";
+                        tabGame.className = "px-3 py-1.5 text-xs sm:text-sm font-semibold rounded-md transition-all text-slate-400 hover:text-white";
+                        
+                        viewport3D.classList.remove('hidden');
+                        viewport2D.classList.add('hidden');
+                        controls3D.classList.remove('hidden');
+                        onWindowResize();
+                    }
+                }
+            }
+
+            // 解像度変更
+            resolutionSelect.addEventListener('change', async (e) => {
+                const [w, h] = e.target.value.split('x').map(Number);
+                captureWidth = w;
+                captureHeight = h;
+                
+                canvasElement.width = captureWidth;
+                canvasElement.height = captureHeight;
+
+                if (cameraInstance) {
+                    loadingOverlay.classList.remove('hidden');
+                    try {
+                        await cameraInstance.stop();
+                    } catch (err) {
+                        console.warn("Camera stop error: ", err);
+                    }
+                    releaseCameraStream();
+                    await setupCamera();
+                }
+            });
+
+            // 線幅スライダー
+            lineWidthRange.addEventListener('input', (e) => {
+                lineWidthVal.textContent = `${e.target.value}px`;
+            });
+
+            // 左右反転
+            mirrorBtn.addEventListener('click', () => {
+                isMirrored = !isMirrored;
+                if (isMirrored) {
+                    canvasElement.classList.add('transform', 'scale-x-[-1]');
+                    mirrorBtn.innerHTML = `<i class="fa-solid fa-arrows-left-right"></i> <span>左右反転: ON</span>`;
+                } else {
+                    canvasElement.classList.remove('transform', 'scale-x-[-1]');
+                    mirrorBtn.innerHTML = `<i class="fa-solid fa-arrows-left-right"></i> <span>左右反転: OFF</span>`;
+                }
+            });
+
+            function releaseCameraStream() {
+                if (videoElement.srcObject) {
+                    const tracks = videoElement.srcObject.getTracks();
+                    tracks.forEach(track => track.stop());
+                    videoElement.srcObject = null;
+                }
+            }
+
+            // カメラトグル（停止/再開）
+            toggleCameraBtn.addEventListener('click', async () => {
+                if (!cameraInstance) return;
+                
+                if (isCameraActive) {
+                    try {
+                        await cameraInstance.stop();
+                    } catch (err) {
+                        console.warn("Camera stop error: ", err);
+                    }
+                    releaseCameraStream();
+                    toggleCameraBtn.className = "bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition-all shadow-md";
+                    toggleCameraBtn.innerHTML = `<i class="fa-solid fa-video"></i> <span>カメラ開始</span>`;
+                    isCameraActive = false;
+                    
+                    updateStatus(null, null, null, null);
+                } else {
+                    loadingOverlay.classList.remove('hidden');
+                    try {
+                        await setupCamera();
+                        toggleCameraBtn.className = "bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition-all shadow-md";
+                        toggleCameraBtn.innerHTML = `<i class="fa-solid fa-video-slash"></i> <span>カメラ停止</span>`;
+                        isCameraActive = true;
+                    } catch (err) {
+                        showError("カメラへのアクセスを再確立できませんでした。");
+                    }
+                }
+            });
+
+            // ヘルプモーダル
+            helpBtn.addEventListener('click', () => helpModal.classList.remove('hidden'));
+            closeHelpBtn.addEventListener('click', () => helpModal.classList.add('hidden'));
+            closeHelpConfirm.addEventListener('click', () => helpModal.classList.add('hidden'));
+
+            function showError(msg) {
+                errorMessage.textContent = msg;
+                errorOverlay.classList.remove('hidden');
+                loadingOverlay.classList.add('hidden');
+            }
+
+
+            // --- 2. Three.js による3Dアバターのセットアップ ---
+            function init3D() {
+                const container = viewport3D;
+                const width = container.clientWidth || 600;
+                const height = container.clientHeight || 450;
+
+                scene = new THREE.Scene();
+                scene.background = new THREE.Color(0x0b1329);
+
+                camera3D = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
+                camera3D.position.set(0, 0, 5);
+
+                renderer = new THREE.WebGLRenderer({ antialias: true });
+                renderer.setSize(width, height);
+                renderer.setPixelRatio(window.devicePixelRatio);
+                container.appendChild(renderer.domElement);
+
+                const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+                scene.add(ambientLight);
+
+                const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+                dirLight.position.set(5, 10, 7);
+                scene.add(dirLight);
+
+                const pointLight = new THREE.PointLight(0x6366f1, 1, 10);
+                pointLight.position.set(0, 2, 2);
+                scene.add(pointLight);
+
+                avatarGroup = new THREE.Group();
+                scene.add(avatarGroup);
+
+                createAvatarJoints();
+
+                const gridHelper = new THREE.GridHelper(10, 20, 0x4f46e5, 0x1e293b);
+                gridHelper.position.y = -2;
+                scene.add(gridHelper);
+
+                animate3D();
+            }
+
+            function createAvatarJoints() {
+                const jointsList = [
+                    'nose', 'leftEye', 'rightEye',
+                    'leftShoulder', 'rightShoulder',
+                    'leftElbow', 'rightElbow',
+                    'leftWrist', 'rightWrist',
+                    'leftHip', 'rightHip'
+                ];
+
+                const geometry = new THREE.SphereGeometry(0.12, 16, 16);
+                let material;
+
+                const matType = avatarMaterialSelect.value;
+                if (matType === 'wireframe') {
+                    material = new THREE.MeshBasicMaterial({ color: 0x818cf8, wireframe: true });
+                } else if (matType === 'glass') {
+                    material = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.6, roughness: 0.1 });
+                } else {
+                    material = new THREE.MeshNormalMaterial();
+                }
+
+                jointsList.forEach(name => {
+                    const mesh = new THREE.Mesh(geometry, material.clone());
+                    avatarGroup.add(mesh);
+                    joints3D[name] = mesh;
+                    mesh.visible = false;
+                });
+
+                const connectionPairs = [
+                    ['leftShoulder', 'rightShoulder'],
+                    ['leftShoulder', 'leftElbow'],
+                    ['leftElbow', 'leftWrist'],
+                    ['rightShoulder', 'rightElbow'],
+                    ['rightElbow', 'rightWrist'],
+                    ['leftShoulder', 'leftHip'],
+                    ['rightShoulder', 'rightHip'],
+                    ['leftHip', 'rightHip']
+                ];
+
+                joints3D.connections = [];
+
+                connectionPairs.forEach(pair => {
+                    const points = [new THREE.Vector3(), new THREE.Vector3()];
+                    const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
+                    const lineMat = new THREE.LineBasicMaterial({ color: 0x4f46e5, linewidth: 2 });
+                    const line = new THREE.Line(lineGeo, lineMat);
+                    avatarGroup.add(line);
+                    joints3D.connections.push({ line, pair });
+                });
+            }
+
+            avatarMaterialSelect.addEventListener('change', (e) => {
+                const matType = e.target.value;
+                avatarGroup.traverse(child => {
+                    if (child instanceof THREE.Mesh) {
+                        if (matType === 'wireframe') {
+                            child.material = new THREE.MeshBasicMaterial({ color: 0x818cf8, wireframe: true });
+                        } else if (matType === 'glass') {
+                            child.material = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.6, roughness: 0.1 });
+                        } else {
+                            child.material = new THREE.MeshNormalMaterial();
+                        }
+                    }
+                });
+            });
+
+            function animate3D() {
+                requestAnimationFrame(animate3D);
+                
+                if (avatarGroup && !statusPose.classList.contains('text-emerald-400')) {
+                    const time = performance.now() * 0.001;
+                    avatarGroup.rotation.y = Math.sin(time * 0.5) * 0.1;
+                }
+
+                renderer.render(scene, camera3D);
+            }
+
+            function onWindowResize() {
+                if (!camera3D || !renderer) return;
+                const width = viewport3D.clientWidth;
+                const height = viewport3D.clientHeight;
+                camera3D.aspect = width / height;
+                camera3D.updateProjectionMatrix();
+                renderer.setSize(width, height);
+            }
+            window.addEventListener('resize', onWindowResize);
+
+
+            // --- 3. MediaPipe Holistic トラッキングデータ同期と骨格描画 ---
+
+            function updateStatus(face, pose, lHand, rHand) {
+                if (face) {
+                    statusFace.textContent = "検出中";
+                    statusFace.className = "text-emerald-400 font-semibold";
+                    barFace.style.width = "100%";
+                } else {
+                    statusFace.textContent = "未検出";
+                    statusFace.className = "text-slate-500";
+                    barFace.style.width = "0%";
+                }
+
+                if (pose) {
+                    statusPose.textContent = "検出中";
+                    statusPose.className = "text-emerald-400 font-semibold";
+                    barPose.style.width = "100%";
+                } else {
+                    statusPose.textContent = "未検出";
+                    statusPose.className = "text-slate-500";
+                    barPose.style.width = "0%";
+                }
+
+                if (lHand) {
+                    statusLeftHand.textContent = "検出中";
+                    statusLeftHand.className = "text-emerald-400 font-semibold";
+                    barLeftHand.style.width = "100%";
+                } else {
+                    statusLeftHand.textContent = "未検出";
+                    statusLeftHand.className = "text-slate-500";
+                    barLeftHand.style.width = "0%";
+                }
+
+                if (rHand) {
+                    statusRightHand.textContent = "検出中";
+                    statusRightHand.className = "text-emerald-400 font-semibold";
+                    barRightHand.style.width = "100%";
+                } else {
+                    statusRightHand.textContent = "未検出";
+                    statusRightHand.className = "text-slate-500";
+                    barRightHand.style.width = "0%";
+                }
+            }
+
+            function trackFingers(handsResultsList) {
+                trackerFingers.forEach(f => f.life--);
+
+                handsResultsList.forEach(handLandmarks => {
+                    if (!handLandmarks) return;
+
+                    const tipIndices = [4, 8, 12];
+
+                    tipIndices.forEach(idx => {
+                        const landmark = handLandmarks[idx];
+                        if (!landmark) return;
+
+                        const pixelX = landmark.x * canvasElement.width;
+                        const pixelY = landmark.y * canvasElement.height;
+
+                        let matched = false;
+                        const maxMatchDist = 60;
+                        for (let tf of trackerFingers) {
+                            if (tf.life > 0) {
+                                const dx = pixelX - tf.x;
+                                const dy = pixelY - tf.y;
+                                const d = Math.sqrt(dx*dx + dy*dy);
+                                if (d < maxMatchDist) {
+                                    tf.prevX = tf.x;
+                                    tf.prevY = tf.y;
+                                    tf.x = pixelX;
+                                    tf.y = pixelY;
+                                    tf.vx = tf.vx * 0.25 + (tf.x - tf.prevX) * 0.75;
+                                    tf.vy = tf.vy * 0.25 + (tf.y - tf.prevY) * 0.75;
+                                    tf.life = 4;
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (!matched) {
+                            trackerFingers.push({
+                                x: pixelX,
+                                y: pixelY,
+                                prevX: pixelX,
+                                prevY: pixelY,
+                                vx: 0,
+                                vy: 0,
+                                life: 4
+                            });
+                        }
+                    });
+                });
+
+                trackerFingers = trackerFingers.filter(f => f.life > 0);
+            }
+
+            function onResults(results) {
+                if (!loadingOverlay.classList.contains('hidden')) {
+                    loadingOverlay.classList.add('hidden');
+                }
+
+                const now = performance.now();
+                frameCount++;
+                if (now - lastFrameTime >= 1000) {
+                    fps = Math.round((frameCount * 1000) / (now - lastFrameTime));
+                    fpsCounter.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> FPS: ${fps}`;
+                    frameCount = 0;
+                    lastFrameTime = now;
+                }
+
+                updateStatus(
+                    results.faceLandmarks,
+                    results.poseLandmarks,
+                    results.leftHandLandmarks,
+                    results.rightHandLandmarks
+                );
+
+                lastMediaPipeResults = results;
+                const currentHands = [];
+                if (results.leftHandLandmarks) currentHands.push(results.leftHandLandmarks);
+                if (results.rightHandLandmarks) currentHands.push(results.rightHandLandmarks);
+                trackFingers(currentHands);
+
+                if (activeTab === 'game') {
+                    return;
+                }
+
+                // --- 2D 通常描画 ---
+                canvasCtx.save();
+                canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+                if (showRawVideoCheck.checked) {
+                    canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+                } else {
+                    canvasCtx.fillStyle = '#090d16';
+                    canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+                    
+                    canvasCtx.strokeStyle = '#1e293b';
+                    canvasCtx.lineWidth = 1;
+                    const gridSize = 40;
+                    for (let x = 0; x < canvasElement.width; x += gridSize) {
+                        canvasCtx.beginPath();
+                        canvasCtx.moveTo(x, 0);
+                        canvasCtx.lineTo(x, canvasElement.height);
+                        canvasCtx.stroke();
+                    }
+                    for (let y = 0; y < canvasElement.height; y += gridSize) {
+                        canvasCtx.beginPath();
+                        canvasCtx.moveTo(0, y);
+                        canvasCtx.lineTo(canvasElement.width, y);
+                        canvasCtx.stroke();
+                    }
+                }
+
+                const theme = COLOR_THEMES[colorThemeSelect.value];
+                const customLineWidth = parseInt(lineWidthRange.value);
+
+                if (results.poseLandmarks && drawPoseCheck.checked) {
+                    drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {
+                        color: theme.connection,
+                        lineWidth: customLineWidth
+                    });
+                    drawLandmarks(canvasCtx, results.poseLandmarks, {
+                        color: theme.pose,
+                        lineWidth: 1,
+                        radius: customLineWidth + 1
+                    });
+                }
+
+                if (drawHandsCheck.checked) {
+                    if (results.leftHandLandmarks) {
+                        drawConnectors(canvasCtx, results.leftHandLandmarks, HAND_CONNECTIONS, {
+                            color: theme.leftHand,
+                            lineWidth: customLineWidth
+                        });
+                        drawLandmarks(canvasCtx, results.leftHandLandmarks, {
+                            color: theme.leftHand,
+                            lineWidth: 1,
+                            radius: customLineWidth
+                        });
+                    }
+                    if (results.rightHandLandmarks) {
+                        drawConnectors(canvasCtx, results.rightHandLandmarks, HAND_CONNECTIONS, {
+                            color: theme.rightHand,
+                            lineWidth: customLineWidth
+                        });
+                        drawLandmarks(canvasCtx, results.rightHandLandmarks, {
+                            color: theme.rightHand,
+                            lineWidth: 1,
+                            radius: customLineWidth
+                        });
+                    }
+                }
+
+                if (results.faceLandmarks && drawFaceCheck.checked) {
+                    drawConnectors(canvasCtx, results.faceLandmarks, FACEMESH_TESSELATION, {
+                        color: theme.face + '25',
+                        lineWidth: 1
+                    });
+                    drawConnectors(canvasCtx, results.faceLandmarks, FACEMESH_CONTOURS, {
+                        color: theme.face,
+                        lineWidth: 1
+                    });
+                }
+
+                canvasCtx.restore();
+
+                if (results.poseLandmarks) {
+                    update3DAvatar(results.poseLandmarks);
+                } else {
+                    Object.keys(joints3D).forEach(name => {
+                        if (joints3D[name] && joints3D[name].isMesh) {
+                            joints3D[name].visible = false;
+                        }
+                    });
+                    if (joints3D.connections) {
+                        joints3D.connections.forEach(c => c.line.visible = false);
+                    }
+                }
+            }
+
+            function update3DAvatar(landmarks) {
+                const map = {
+                    'nose': 0,
+                    'leftEye': 2,
+                    'rightEye': 5,
+                    'leftShoulder': 11,
+                    'rightShoulder': 12,
+                    'leftElbow': 13,
+                    'rightElbow': 14,
+                    'leftWrist': 15,
+                    'rightWrist': 16,
+                    'leftHip': 23,
+                    'rightHip': 24
+                };
+
+                Object.keys(map).forEach(jointName => {
+                    const index = map[jointName];
+                    const landmark = landmarks[index];
+                    const mesh = joints3D[jointName];
+
+                    if (landmark && mesh) {
+                        if (landmark.visibility > 0.5) {
+                            mesh.visible = true;
+                            
+                            const targetX = (landmark.x - 0.5) * -4;
+                            const targetY = (0.5 - landmark.y) * 3;
+                            const targetZ = -landmark.z * 2;
+
+                            mesh.position.x = mesh.position.x * 0.4 + targetX * 0.6;
+                            mesh.position.y = mesh.position.y * 0.4 + targetY * 0.6;
+                            mesh.position.z = mesh.position.z * 0.4 + targetZ * 0.6;
+                        } else {
+                            mesh.visible = false;
+                        }
+                    }
+                });
+
+                if (joints3D.connections) {
+                    joints3D.connections.forEach(conn => {
+                        const { line, pair } = conn;
+                        const jointA = joints3D[pair[0]];
+                        const jointB = joints3D[pair[1]];
+
+                        if (jointA && jointB && jointA.visible && jointB.visible) {
+                            line.visible = true;
+                            const positions = line.geometry.attributes.position.array;
+                            
+                            positions[0] = jointA.position.x;
+                            positions[1] = jointA.position.y;
+                            positions[2] = jointA.position.z;
+                            
+                            positions[3] = jointB.position.x;
+                            positions[4] = jointB.position.y;
+                            positions[5] = jointB.position.z;
+                            
+                            line.geometry.attributes.position.needsUpdate = true;
+                        } else {
+                            line.visible = false;
+                        }
+                    });
+                }
+            }
+
+
+            // --- 4. ゲームロジック・物理衝突と描画制御 ---
+
+            function gameLoop(time) {
+                requestAnimationFrame(gameLoop);
+
+                if (activeTab !== 'game') return;
+
+                const dt = (time - lastGameLoopTime) / 1000;
+                lastGameLoopTime = time;
+
+                updateGame(dt);
+                renderGame();
+            }
+
+            function updateGame(dt) {
+                gameParticles.forEach(p => p.update());
+                gameParticles = gameParticles.filter(p => p.alpha > 0);
+
+                gameItems.forEach(item => item.update(canvasElement.width, canvasElement.height));
+
+                if (gameState !== 'playing') {
+                    gameItems = gameItems.filter(item => item.y < canvasElement.height + 100 && item.x > -100 && item.x < canvasElement.width + 100);
+                    return;
+                }
+
+                if (comboCount > 0) {
+                    comboTimer -= dt;
+                    if (comboTimer <= 0) {
+                        comboCount = 0;
+                        updateComboUI();
+                    }
+                }
+
+                // アイテム自動発生頻度の調整 (後半はさらにラッシュ状態に)
+                const playProgress = (60 - gameTimeLeft) / 60;
+                const spawnRate = 0.02 + playProgress * 0.035; // 速度1.5倍化に伴い発生率も少し上昇
+                if (Math.random() < spawnRate && gameItems.length < 22) {
+                    gameItems.push(new Item(canvasElement.width, canvasElement.height));
+                }
+
+                gameItems.forEach(item => {
+                    if (item.isKicked) return;
+
+                    trackerFingers.forEach(finger => {
+                        const dx = item.x - finger.x;
+                        const dy = item.y - finger.y;
+                        const dist = Math.sqrt(dx*dx + dy*dy);
+
+                        const hitRadius = item.radius + 18;
+
+                        if (dist < hitRadius) {
+                            item.isKicked = true;
+                            item.kickTimer = 0;
+
+                            const kickStrength = 2.2; // スピードアップに伴いキック力も微調整
+                            let kickX = finger.vx * kickStrength;
+                            let kickY = finger.vy * kickStrength;
+
+                            const totalFingerSpeed = Math.sqrt(kickX*kickX + kickY*kickY);
+                            if (totalFingerSpeed < 4.0) {
+                                const forceAngle = Math.atan2(dy, dx);
+                                kickX = Math.cos(forceAngle) * 7.0;
+                                kickY = Math.sin(forceAngle) * 7.0 - 3.0;
+                            }
+
+                            item.vx = kickX;
+                            item.vy = kickY;
+
+                            const comboBonus = Math.min(2.0, 1.0 + (comboCount * 0.05));
+                            const gainedScore = Math.round(item.score * comboBonus);
+
+                            gameScore += gainedScore;
+                            document.getElementById('game-score-val').textContent = gameScore;
+
+                            scoreBreakdown[item.score]++;
+
+                            comboCount++;
+                            comboTimer = 2.2; // 速度が速くなったのでコンボ判定時間をわずかにタイトに調整
+                            updateComboUI();
+
+                            playSyntheticSound(item.score);
+
+                            const particleAmt = item.score === 100 ? 25 : (item.score === 50 ? 15 : 8);
+                            for (let i = 0; i < particleAmt; i++) {
+                                gameParticles.push(new Particle(item.x, item.y, item.color));
+                            }
+                        }
+                    });
+
+                    if (item.y > canvasElement.height + item.radius) {
+                        if (item.score >= 50) {
+                            playSyntheticSound('miss');
+                        }
+                        if (comboCount > 0) {
+                            comboCount = 0;
+                            updateComboUI();
+                        }
+                    }
+                });
+
+                gameItems = gameItems.filter(item => item.y < canvasElement.height + 100 && item.y > -200 && item.x > -100 && item.x < canvasElement.width + 100);
+            }
+
+            function renderGame() {
+                canvasCtx.save();
+                canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+                if (showRawVideoCheck.checked && lastMediaPipeResults && lastMediaPipeResults.image) {
+                    canvasCtx.drawImage(lastMediaPipeResults.image, 0, 0, canvasElement.width, canvasElement.height);
+                } else {
+                    canvasCtx.fillStyle = '#0a0f1d';
+                    canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+                    
+                    canvasCtx.strokeStyle = '#1e293b';
+                    canvasCtx.lineWidth = 1;
+                    const gridSize = 40;
+                    for (let x = 0; x < canvasElement.width; x += gridSize) {
+                        canvasCtx.beginPath();
+                        canvasCtx.moveTo(x, 0);
+                        canvasCtx.lineTo(x, canvasElement.height);
+                        canvasCtx.stroke();
+                    }
+                    for (let y = 0; y < canvasElement.height; y += gridSize) {
+                        canvasCtx.beginPath();
+                        canvasCtx.moveTo(0, y);
+                        canvasCtx.lineTo(canvasElement.width, y);
+                        canvasCtx.stroke();
+                    }
+                }
+
+                trackerFingers.forEach(finger => {
+                    canvasCtx.save();
+                    
+                    canvasCtx.shadowBlur = 18;
+                    canvasCtx.shadowColor = '#6366f1';
+                    
+                    const ringPulse = Math.sin(performance.now() * 0.015) * 2.5;
+                    canvasCtx.strokeStyle = 'rgba(99, 102, 241, 0.8)';
+                    canvasCtx.lineWidth = 2.5;
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(finger.x, finger.y, 16 + ringPulse, 0, Math.PI * 2);
+                    canvasCtx.stroke();
+
+                    canvasCtx.fillStyle = '#ffffff';
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(finger.x, finger.y, 5.5, 0, Math.PI * 2);
+                    canvasCtx.fill();
+
+                    if (Math.abs(finger.vx) > 1.2 || Math.abs(finger.vy) > 1.2) {
+                        canvasCtx.strokeStyle = 'rgba(236, 72, 153, 0.7)';
+                        canvasCtx.lineWidth = 3.0;
+                        canvasCtx.lineCap = 'round';
+                        canvasCtx.beginPath();
+                        canvasCtx.moveTo(finger.x, finger.y);
+                        canvasCtx.lineTo(finger.x + finger.vx * 1.8, finger.y + finger.vy * 1.8);
+                        canvasCtx.stroke();
+                    }
+                    
+                    canvasCtx.restore();
+                });
+
+                gameItems.forEach(item => item.draw(canvasCtx));
+
+                gameParticles.forEach(p => p.draw(canvasCtx));
+
+                canvasCtx.restore();
+            }
+
+            function updateComboUI() {
+                const container = document.getElementById('game-combo-container');
+                const val = document.getElementById('game-combo-val');
+                
+                if (comboCount > 0) {
+                    val.textContent = `${comboCount}x`;
+                    container.classList.remove('opacity-0', 'scale-90');
+                    container.classList.add('opacity-100', 'scale-100');
+                    
+                    val.classList.remove('scale-up-pulse');
+                    void val.offsetWidth;
+                    val.classList.add('scale-up-pulse');
+                } else {
+                    container.classList.remove('opacity-100', 'scale-100');
+                    container.classList.add('opacity-0', 'scale-90');
+                }
+            }
+
+
+            // --- 5. ゲームセッションのスタート・ストップコントロール ---
+
+            function startGame() {
+                gameState = 'playing';
+                gameScore = 0;
+                gameTimeLeft = 60.0;
+                gameItems = [];
+                gameParticles = [];
+                comboCount = 0;
+                scoreBreakdown = { 10: 0, 20: 0, 50: 0, 100: 0 };
+
+                document.getElementById('game-score-val').textContent = '0';
+                document.getElementById('game-time-val').textContent = '60.0s';
+                document.getElementById('game-time-bar').style.width = '100%';
+                document.getElementById('game-start-screen').classList.add('hidden');
+                document.getElementById('game-over-screen').classList.add('hidden');
+                updateComboUI();
+
+                playSyntheticSound('start');
+
+                if (gameTimerId) clearInterval(gameTimerId);
+                gameTimerId = setInterval(() => {
+                    gameTimeLeft -= 0.1;
+                    if (gameTimeLeft <= 0) {
+                        gameTimeLeft = 0;
+                        stopGame();
+                    }
+                    
+                    document.getElementById('game-time-val').textContent = `${gameTimeLeft.toFixed(1)}s`;
+                    const percentage = (gameTimeLeft / 60) * 100;
+                    const timeBar = document.getElementById('game-time-bar');
+                    timeBar.style.width = `${percentage}%`;
+
+                    if (gameTimeLeft <= 10.0) {
+                        document.getElementById('game-time-val').classList.add('text-red-500', 'animate-pulse');
+                        timeBar.classList.replace('bg-rose-500', 'bg-red-600');
+                    } else {
+                        document.getElementById('game-time-val').classList.remove('text-red-500', 'animate-pulse');
+                        timeBar.classList.replace('bg-red-600', 'bg-rose-500');
+                    }
+                }, 100);
+            }
+
+            function stopGame() {
+                gameState = 'gameover';
+                clearInterval(gameTimerId);
+                gameTimerId = null;
+
+                playSyntheticSound('gameover');
+
+                let recordBroken = false;
+                if (gameScore > gameHighScore) {
+                    gameHighScore = gameScore;
+                    recordBroken = true;
+                }
+
+                document.getElementById('game-result-score').textContent = gameScore;
+                document.getElementById('game-breakdown-10').textContent = `${scoreBreakdown[10]}コ (${scoreBreakdown[10] * 10}点)`;
+                document.getElementById('game-breakdown-20').textContent = `${scoreBreakdown[20]}コ (${scoreBreakdown[20] * 20}点)`;
+                document.getElementById('game-breakdown-50').textContent = `${scoreBreakdown[50]}コ (${scoreBreakdown[50] * 50}点)`;
+                document.getElementById('game-breakdown-100').textContent = `${scoreBreakdown[100]}コ (${scoreBreakdown[100] * 100}点)`;
+
+                const badge = document.getElementById('game-new-record-badge');
+                if (recordBroken) {
+                    badge.classList.remove('hidden');
+                } else {
+                    badge.classList.add('hidden');
+                }
+
+                document.getElementById('game-over-screen').classList.remove('hidden');
+            }
+
+            document.getElementById('game-start-btn').addEventListener('click', () => {
+                startGame();
+            });
+
+            document.getElementById('game-restart-btn').addEventListener('click', () => {
+                startGame();
+            });
+
+
+            // --- 6. MediaPipe Holistic および カメラモジュール の初期化 ---
+
+            async function initMediaPipe() {
+                holisticInstance = new Holistic({
+                    locateFile: (file) => {
+                        return `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${file}`;
+                    }
+                });
+
+                holisticInstance.setOptions({
+                    modelComplexity: 1,
+                    smoothLandmarks: true,
+                    enableSegmentation: false,
+                    refineFaceLandmarks: true,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+
+                holisticInstance.onResults(onResults);
+            }
+
+            async function setupCamera() {
+                try {
+                    releaseCameraStream();
+
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        video: {
+                            width: { ideal: captureWidth },
+                            height: { ideal: captureHeight },
+                            facingMode: "user"
+                        }
+                    });
+                    
+                    videoElement.srcObject = stream;
+                    
+                    try {
+                        await videoElement.play();
+                    } catch (playError) {
+                        if (playError.name === 'AbortError') {
+                            console.log('カメラストリームの切り替えにより安全に中断されました。');
+                        } else {
+                            throw playError;
+                        }
+                    }
+
+                    cameraInstance = new Camera(videoElement, {
+                        onFrame: async () => {
+                            if (isCameraActive) {
+                                await holisticInstance.send({ image: videoElement });
+                            }
+                        },
+                        width: captureWidth,
+                        height: captureHeight
+                    });
+
+                    await cameraInstance.start();
+
+                } catch (err) {
+                    console.error("Camera Setup Error: ", err);
+                    showError("カメラへの接続が拒否されたか、すでに他のアプリケーションで占有されています。");
+                }
+            }
+
+            async function main() {
+                canvasElement.width = captureWidth;
+                canvasElement.height = captureHeight;
+
+                init3D();
+
+                requestAnimationFrame(gameLoop);
+
+                try {
+                    await initMediaPipe();
+                    await setupCamera();
+                } catch (e) {
+                    showError("AIモジュールの初期化中に回復不能なエラーが発生しました。");
+                    console.error(e);
+                }
+            }
+
+            main();
+        });
+    </script>
+</body>
+</html>
